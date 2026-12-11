@@ -88,7 +88,7 @@ const STATE_ICONS: Record<FooterState, string> = {
 const LEGEND: Record<Exclude<FooterState, "idle">, string> = {
   task: "rodando nesta janela",
   debug: "depurando nesta janela",
-  external: "rodando fora desta janela",
+  external: "rodando fora desta janela (terminal ou outro programa)",
   conflict: "porta usada por outro projeto",
   occupied: "porta usada por outro script",
   unknown: "porta ocupada por processo não identificado",
@@ -197,14 +197,14 @@ function scriptRow(
   multiple: boolean,
 ): string[] {
   if (item.adhoc) {
-    const listening = `${item.ports.map((value) => `:${value}`).join(" ")} · *${escape(holders(item, item.listeners))}*`;
+    const listening = item.ports.map((value) => `:${value}`).join(" ");
     return [
       STATE_ICONS[item.state],
       ...(multiple ? [escape(project.name)] : []),
       `*${escape(item.script)}*`,
       listening,
       link(
-        colored("$(close)", "errorForeground"),
+        colored("$(debug-stop)", "errorForeground"),
         "wlyNvmrc.scripts.killProcess",
         [
           {
@@ -213,7 +213,7 @@ function scriptRow(
             command: item.script,
           },
         ],
-        `Matar PID ${item.adhoc.pid} (${item.script})`,
+        `Parar PID ${item.adhoc.pid} (${item.script})`,
       ),
     ];
   }
@@ -226,24 +226,6 @@ function scriptRow(
   );
   const run = link("$(play)", "wlyNvmrc.scripts.run", [ref], "Executar");
   const debug = link("$(debug)", "wlyNvmrc.scripts.debug", [ref], "Depurar");
-  const kill = link(
-    colored("$(close)", "errorForeground"),
-    "wlyNvmrc.scripts.kill",
-    [ref],
-    `Matar ${holders(item, item.listeners)}`,
-  );
-  const restart = link(
-    "$(debug-restart)",
-    "wlyNvmrc.scripts.restart",
-    [ref],
-    "Reiniciar",
-  );
-  const stop = link(
-    colored("$(debug-stop)", "errorForeground"),
-    "wlyNvmrc.scripts.stop",
-    [ref],
-    "Parar",
-  );
   const shown =
     item.state === "conflict"
       ? item.listeners.filter((listener) => !listener.ours)
@@ -252,20 +234,22 @@ function scriptRow(
     item.state === "idle" || item.state === "task" || item.state === "debug"
       ? ""
       : holders(item, shown);
-  const port = [
-    item.ports.map((value) => `:${value}`).join(" "),
-    who ? `*${escape(who)}*` : "",
-  ]
-    .filter(Boolean)
-    .join(" · ");
-  const actions =
-    item.state === "task" || item.state === "debug"
-      ? [restart, stop]
-      : item.state === "external"
-        ? [kill]
-        : item.state === "conflict"
-          ? [debug, run, kill]
-          : [debug, run];
+  // Same two buttons wherever the process runs; outside this window they kill it by PID.
+  const restart = link(
+    "$(debug-restart)",
+    "wlyNvmrc.scripts.restart",
+    [ref],
+    who ? `Parar ${who} e iniciar aqui` : "Reiniciar",
+  );
+  const stop = link(
+    colored("$(debug-stop)", "errorForeground"),
+    "wlyNvmrc.scripts.stop",
+    [ref],
+    who ? `Parar ${who}` : "Parar",
+  );
+  // The holder (name and PID) stays in the button hints and in the confirmation, not in the row.
+  const port = item.ports.map((value) => `:${value}`).join(" ");
+  const actions = item.state === "idle" ? [debug, run] : [restart, stop];
   return [
     STATE_ICONS[item.state],
     ...(multiple ? [escape(project.name)] : []),
@@ -276,18 +260,52 @@ function scriptRow(
 }
 
 /**
+ * One row per busy port: the script that is running there. The other scripts declaring the
+ * same port (`start` next to a running `dev`) are hidden until the port is free again.
+ */
+function onePerPort<T extends { item: FooterScript }>(rows: T[]): T[] {
+  const running = new Set(
+    rows.filter(({ item }) => isActive(item)).flatMap(({ item }) => item.ports),
+  );
+  const kept = rows.filter(
+    ({ item }) =>
+      isActive(item) || !item.ports.some((port) => running.has(port)),
+  );
+  // Port held by a process no script was matched to: a single row stands for it.
+  const rank = (script: string) =>
+    script === "dev" ? 0 : script === "start" ? 1 : 2;
+  const claimed = new Set<number>();
+  const hidden = new Set<FooterScript>();
+  for (const { item } of kept
+    .filter(({ item }) => !isActive(item) && item.state !== "idle")
+    .sort((a, b) => rank(a.item.script) - rank(b.item.script))) {
+    const ports = item.listeners.length
+      ? item.listeners.map((listener) => listener.port)
+      : item.ports;
+    if (ports.some((port) => claimed.has(port))) {
+      hidden.add(item);
+    } else {
+      ports.forEach((port) => claimed.add(port));
+    }
+  }
+  return kept.filter(({ item }) => !hidden.has(item));
+}
+
+/**
  * One table with what matters right now: running scripts and servers (scripts with a port).
  * Root aliases of a listed script are dropped; every script stays one click away in the picker.
  */
 function scriptsSection(projects: FooterProject[]): string {
   const multiple = projects.length > 1;
-  const visible = projects.flatMap((project, order) =>
-    [
-      ...project.scripts.filter(
-        (item) => isActive(item) || (item.ports.length > 0 && !item.shortcut),
-      ),
-      ...(project.adhoc ?? []),
-    ].map((item) => ({ project, order, item })),
+  const visible = onePerPort(
+    projects.flatMap((project, order) =>
+      [
+        ...project.scripts.filter(
+          (item) => isActive(item) || (item.ports.length > 0 && !item.shortcut),
+        ),
+        ...(project.adhoc ?? []),
+      ].map((item) => ({ project, order, item })),
+    ),
   );
   visible.sort(
     (a, b) =>

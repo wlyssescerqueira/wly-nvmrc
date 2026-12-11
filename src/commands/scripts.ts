@@ -221,11 +221,17 @@ async function restartScript(
   }
 }
 
-/** Kills identified script processes, including workers without listening ports. */
-async function killScriptPorts(node: ScriptNode): Promise<void> {
+/**
+ * Kills identified script processes, including workers without listening ports.
+ * Returns false when the user cancelled; true when they were killed or none was running.
+ */
+async function killScriptPorts(
+  node: ScriptNode,
+  quietWhenNone = false,
+): Promise<boolean> {
   if (!vscode.workspace.isTrusted) {
     toast("Confie neste workspace antes de encerrar processos.", "warn");
-    return;
+    return false;
   }
   const candidate = {
     dir: node.project.dir,
@@ -241,11 +247,13 @@ async function killScriptPorts(node: ScriptNode): Promise<void> {
   );
   const targets = new Set([...pids, ...listeners.map((item) => item.pid)]);
   if (targets.size === 0) {
-    toast(`Nenhum processo em execução para "${node.script}".`);
-    return;
+    if (!quietWhenNone) {
+      toast(`Nenhum processo em execução para "${node.script}".`);
+    }
+    return true;
   }
   const choice = await vscode.window.showWarningMessage(
-    `Matar processo de "${node.script}"?`,
+    `Parar processo de "${node.script}"?`,
     {
       modal: true,
       detail: [
@@ -255,10 +263,10 @@ async function killScriptPorts(node: ScriptNode): Promise<void> {
         ),
       ].join("\n"),
     },
-    "Matar processo",
+    "Parar processo",
   );
-  if (choice !== "Matar processo") {
-    return;
+  if (choice !== "Parar processo") {
+    return false;
   }
   const fresh = await listScriptProcesses();
   const current = new Set(
@@ -299,6 +307,7 @@ async function killScriptPorts(node: ScriptNode): Promise<void> {
       );
     }
   }
+  return true;
 }
 
 /** Kills a server started outside the scripts, after checking the PID still runs the same command. */
@@ -725,8 +734,15 @@ export function registerScriptCommands(
       "wlyNvmrc.scripts.stop",
       async (arg: ScriptNode | ScriptRef) => {
         const target = await resolveScript(catalog, arg);
-        if (target) {
+        if (!target) {
+          return;
+        }
+        if (runner.isRunning(target.project.dir, target.script)) {
           await runner.stop(target.project.dir, target.script);
+        } else {
+          // Running in a terminal, another window or another program: stopped by PID.
+          await killScriptPorts(target);
+          footer();
         }
       },
     ),
@@ -734,8 +750,19 @@ export function registerScriptCommands(
       "wlyNvmrc.scripts.restart",
       async (arg: ScriptNode | ScriptRef) => {
         const target = await resolveScript(catalog, arg);
-        if (target) {
+        if (!target) {
+          return;
+        }
+        if (runner.isRunning(target.project.dir, target.script)) {
           await restartScript(runner, target);
+        } else if (await killScriptPorts(target, true)) {
+          // It ran outside this window: kill it there and start it here.
+          await waitForPortsFree(
+            detectScriptPorts(target.project.dir, target.script),
+            3000,
+          );
+          await runScript(controller, runner, target);
+          footer();
         }
       },
     ),

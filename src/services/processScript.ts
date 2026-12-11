@@ -41,8 +41,16 @@ export function identifyProcessScript(
       const matches = scoped.filter(
         (candidate) => normalize(candidate.script) === name,
       );
-      if (matches.length === 1) {
-        return matches[0];
+      // A root alias with the same name (`start` → `npm run start --prefix backend`) is also
+      // scoped by the nested path; the innermost project is the one actually running.
+      const deepest = Math.max(
+        ...matches.map((candidate) => normalize(candidate.dir).length),
+      );
+      const innermost = matches.filter(
+        (candidate) => normalize(candidate.dir).length === deepest,
+      );
+      if (innermost.length === 1) {
+        return innermost[0];
       }
     }
   }

@@ -569,18 +569,98 @@ test("status menu lists running scripts first, then servers, and leaves the rest
   const rows = text.split("\n").filter((line) => line.startsWith("| "));
   const row = (name) => rows.findIndex((line) => line.includes(`**${name}**`));
   // Running ones first, then idle servers; one table, no repeated project headers.
-  assert.ok(row("z-worker") < row("start"));
+  assert.ok(row("z-worker") < row("dev"));
   assert.ok(rows[row("dev")].includes("$(sync~spin)"));
-  assert.ok(row("dev") < row("start"));
+  // `start` shares the port of the running `dev`, so only `dev` is listed.
+  assert.equal(row("start"), -1);
+  assert.equal(rows.filter((line) => line.includes(":3011")).length, 1);
   assert.doesNotMatch(text, /\*\*(lint|android|build|backend)\*\*/);
   assert.equal((text.match(/package\.json/g) ?? []).length, 0);
   assert.match(text, /Todos os scripts \(8\)/);
   assert.match(rows[row("z-worker")], /\$\(run-all\)/);
   assert.match(rows[row("z-worker")], /PID 7890/);
-  assert.match(rows[row("z-worker")], /command:wlyNvmrc.scripts.kill/);
-  assert.match(text, /Matar PID 7890/);
+  // Outside this window it still gets restart + stop, and the PID only in the hint.
+  assert.match(rows[row("z-worker")], /command:wlyNvmrc.scripts.restart/);
+  assert.match(rows[row("z-worker")], /command:wlyNvmrc.scripts.stop/);
+  assert.doesNotMatch(rows[row("z-worker")], /command:wlyNvmrc.scripts.kill/);
+  assert.match(text, /Parar PID 7890/);
   assert.match(item.text, /\$\(play\) 2/);
   bar.dispose();
+});
+
+test("status menu shows one row per busy port, without the holder in the row", () => {
+  const { item, bar } = loadStatusBar();
+  const holder = (port, pid) => ({
+    listeners: [{ port, pid, processName: "node.exe", ours: true }],
+  });
+  bar.update({ kind: "ready", current: "22.0.0", projects: [] });
+  bar.setScripts([
+    {
+      label: "frontend\\package.json",
+      name: "frontend",
+      scripts: [
+        footerScript("start", [8190], "occupied", holder(8190, 75064)),
+        footerScript("dev", [8190], "external", holder(8190, 75064)),
+      ],
+    },
+    {
+      label: "backend\\package.json",
+      name: "backend",
+      scripts: [
+        footerScript("serve", [8191], "unknown", holder(8191, 117444)),
+        footerScript("start", [8191], "unknown", holder(8191, 117444)),
+        footerScript("lint", [9000]),
+      ],
+    },
+  ]);
+  const rows = item.tooltip.value
+    .split("\n")
+    .filter((line) => line.startsWith("| "))
+    .slice(1);
+  const of = (port) => rows.filter((line) => line.includes(`:${port} `));
+  assert.equal(rows.length, 3);
+  assert.match(of(8190)[0], /\*\*dev\*\*/);
+  // Nobody was matched to :8191, so a single row (`start` before other names) stands for it.
+  assert.equal(of(8191).length, 1);
+  assert.match(of(8191)[0], /\*\*start\*\*/);
+  for (const line of [...of(8190), ...of(8191)]) {
+    assert.match(line, /scripts\.restart.*scripts\.stop/);
+    assert.doesNotMatch(line, /scripts\.(run|debug)\b/);
+    assert.doesNotMatch(line.split("|")[4], /node\.exe|#\d+/);
+  }
+  assert.match(of(9000)[0], /scripts\.debug.*scripts\.run/);
+  bar.dispose();
+});
+
+test("root alias with the same script name does not hide which project is running", () => {
+  const rootDir = path.resolve("workspace");
+  const candidates = [
+    {
+      dir: backendDir,
+      script: "dev",
+      command: "tsx watch --env-file=.env.dev src/index.ts --port 8191",
+    },
+    {
+      dir: backendDir,
+      script: "start",
+      command: "tsx --env-file-if-exists=.env.dev src/index.ts --port 8191",
+    },
+    {
+      dir: rootDir,
+      script: "start",
+      command: "npm run start --prefix backend",
+    },
+  ];
+  const owner = identifyProcessScript(
+    [
+      `node --require ${backendDir}/node_modules/tsx/dist/preflight.cjs --env-file-if-exists=.env.dev src/index.ts --port 8191`,
+      "cmd.exe /d /s /c tsx --env-file-if-exists=.env.dev src/index.ts --port 8191",
+      'node "C:/Program Files/nodejs/node_modules/npm/bin/npm-cli.js" run start',
+    ],
+    candidates,
+  );
+  assert.equal(owner?.script, "start");
+  assert.equal(owner?.dir, backendDir);
 });
 
 test("status menu summarises matching projects and lists only the problems", () => {
