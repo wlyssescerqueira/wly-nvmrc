@@ -493,3 +493,31 @@ test("linux: every listener is read with one lsof call", async () => {
   ]);
   assert.deepEqual(calls, ["lsof"]);
 });
+
+test("script port: reads --env-file and the start of a large entry file", async () => {
+  const fs = require("node:fs/promises");
+  const os = require("node:os");
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), "wly ports "));
+  const { detectScriptPorts } = load(
+    "src/services/portService.ts",
+    process.platform,
+    { vscode: {} },
+  );
+  try {
+    await fs.mkdir(path.join(dir, "src"));
+    await fs.writeFile(
+      path.join(dir, "src", "index.ts"),
+      `const PORT = Number(process.env.PORT || 8191);\n${"// filler\n".repeat(30000)}`,
+    );
+    const pkg = (scripts) =>
+      fs.writeFile(path.join(dir, "package.json"), JSON.stringify({ scripts }));
+    await pkg({ dev: "tsx watch --env-file=.env.dev src/index.ts" });
+    assert.deepEqual(detectScriptPorts(dir, "dev"), [8191]);
+    await fs.writeFile(path.join(dir, ".env.dev"), "PORT=8200\n");
+    assert.deepEqual(detectScriptPorts(dir, "dev"), [8200]);
+    await pkg({ dev: "tsx watch src/index.ts" });
+    assert.deepEqual(detectScriptPorts(dir, "dev"), [8191]);
+  } finally {
+    await fs.rm(dir, { recursive: true, force: true });
+  }
+});

@@ -17,13 +17,27 @@ type ProcessInfo = { name: string; parent: number; commandLine: string };
 
 const PORT = "(\\d{2,5})";
 
+/** Start of a file. Large entry files still declare the port near the top, so read a prefix instead of giving up. */
 function readText(file: string, maxBytes = 200_000): string | undefined {
   try {
     const stat = fs.statSync(file);
-    if (!stat.isFile() || stat.size > maxBytes) {
+    if (!stat.isFile()) {
       return undefined;
     }
-    return fs.readFileSync(file, "utf8");
+    if (stat.size <= maxBytes) {
+      return fs.readFileSync(file, "utf8");
+    }
+    const fd = fs.openSync(file, "r");
+    try {
+      const buffer = Buffer.alloc(maxBytes);
+      return buffer.toString(
+        "utf8",
+        0,
+        fs.readSync(fd, buffer, 0, maxBytes, 0),
+      );
+    } finally {
+      fs.closeSync(fd);
+    }
   } catch {
     return undefined;
   }
@@ -34,14 +48,19 @@ function toPort(value: string | undefined): number | undefined {
   return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
 }
 
-/** PORT from the project's dotenv files (later files win, like most loaders). */
-function envPort(dir: string): number | undefined {
+/** PORT from the project's dotenv files (later files win, like most loaders). Files the command loads with `--env-file` come last. */
+function envPort(dir: string, command = ""): number | undefined {
   let port: number | undefined;
   for (const name of [
     ".env",
     ".env.development",
     ".env.local",
     ".env.development.local",
+    ...[
+      ...command.matchAll(
+        /--env-file(?:-if-exists)?(?:=|\s+)(?:"([^"]+)"|'([^']+)'|([^\s;&|]+))/g,
+      ),
+    ].map((match) => match[1] || match[2] || match[3]),
   ]) {
     const text = readText(path.join(dir, name));
     const match =
@@ -161,7 +180,7 @@ function commandPort(
     serverLike &&
     /\b(?:node|tsx|ts-node|ts-node-dev|nodemon|nest\s+start)\b/.test(command)
   ) {
-    return envPort(dir) ?? entryFilePort(dir, command);
+    return envPort(dir, command) ?? entryFilePort(dir, command);
   }
   return undefined;
 }
